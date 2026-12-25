@@ -1,0 +1,10 @@
+work/
+out/
+third-party/cache/
+__pycache__/
+build/
+capture/gen/
+capture/libchoutes-capture.so.1
+capture/choutes-capture-probe
+capture/choutes-window-share
+capture/test-logic
