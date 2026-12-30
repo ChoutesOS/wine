@@ -1,0 +1,55 @@
+#!/bin/sh
+# SPDX-License-Identifier: LGPL-2.1-or-later
+#
+# Sets up Direct3D in a Windows space (WINEPREFIX) before a program starts.
+#
+#   eval "$(choutes-wine-d3d [--space DIR])"
+#   WINEDLLOVERRIDES="$CHOUTES_WINE_OVERRIDES" wine program.exe
+#
+# choutes-wine-gpu says which Direct3D this computer runs: DXVK, DXVK-Sarek
+# for older graphics cards, or the builtin DLLs on OpenGL. DXVK and Sarek
+# both load as native DLLs from the space's system folders, so this puts
+# the right set there: Sarek's when the card needs it, DXVK's again once
+# the card can run it. A DLL that is neither (one a person put there by
+# hand) is left alone. The OpenGL case needs no files, only the overrides.
+#
+# Prints choutes-wine-gpu's lines unchanged; exit status is its own.
+
+dir=$(dirname "$(readlink -f "$0")")
+gpu=${CHOUTES_WINE_GPU:-$dir/choutes-wine-gpu}
+share=${CHOUTES_WINE_SHARE:-$dir/../share/wine}
+prefix=${WINEPREFIX:-$HOME/.wine}
+
+out=$("$gpu" --env "$@")
+status=$?
+printf '%s\n' "$out"
+
+case $out in
+  *CHOUTES_WINE_D3D=sarek*) want=choutes-sarek other=choutes ;;
+  *CHOUTES_WINE_D3D=dxvk*) want=choutes other=choutes-sarek ;;
+  *) exit "$status" ;;
+esac
+
+# a space that was never started gets DXVK from wine.inf when it is made;
+# the next start swaps it if it has to
+[ -f "$prefix/system.reg" ] || exit "$status"
+
+# put one DLL in place when what is there is ours (or nothing)
+place() {
+  src=$share/$want/$1/$3 old=$share/$other/$1/$3 dst=$prefix/drive_c/windows/$2/$3
+  [ -f "$src" ] && [ -d "${dst%/*}" ] || return 0
+  cmp -s "$src" "$dst" && return 0
+  if [ ! -e "$dst" ] || cmp -s "$old" "$dst"; then
+    cp -f "$src" "$dst.choutes.$$" && mv -f "$dst.choutes.$$" "$dst"
+  fi
+}
+
+for name in d3d8.dll d3d9.dll d3d10core.dll d3d11.dll dxgi.dll; do
+  if [ -d "$prefix/drive_c/windows/syswow64" ]; then
+    place x86_64-windows system32 "$name"
+    place i386-windows syswow64 "$name"
+  else
+    place i386-windows system32 "$name"
+  fi
+done
+exit "$status"

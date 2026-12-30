@@ -35,6 +35,7 @@ static const char *extensions[] = {
     VK_KHR_MAINTENANCE_5_EXTENSION_NAME, VK_KHR_MAINTENANCE_6_EXTENSION_NAME,
     VK_EXT_VERTEX_ATTRIBUTE_DIVISOR_EXTENSION_NAME, VK_EXT_TRANSFORM_FEEDBACK_EXTENSION_NAME,
     VK_KHR_LOAD_STORE_OP_NONE_EXTENSION_NAME, VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME,
+    VK_KHR_SWAPCHAIN_EXTENSION_NAME,
 };
 
 static int listed(const char *list, const char *name)
@@ -77,7 +78,9 @@ static void parse_line(char *line, struct gpu *g)
                       VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
         else if (!strcmp(tok, "vendor")) g->vendor = strtoul(v, NULL, 16);
         else if (!strcmp(tok, "api"))
-            g->api = !strcmp(v, "1.2") ? VK_API_VERSION_1_2 : !strcmp(v, "1.4") ? VK_API_VERSION_1_4 : VK_API_VERSION_1_3;
+            g->api = !strcmp(v, "1.0") ? VK_API_VERSION_1_0 : !strcmp(v, "1.1") ? VK_API_VERSION_1_1 :
+                     !strcmp(v, "1.2") ? VK_API_VERSION_1_2 : !strcmp(v, "1.4") ? VK_API_VERSION_1_4 :
+                     VK_API_VERSION_1_3;
         else if (!strcmp(tok, "push")) g->push = strtoul(v, NULL, 10);
         else if (!strcmp(tok, "graphics")) g->graphics = atoi(v);
         else if (!strcmp(tok, "texel")) g->texel = atoi(v);

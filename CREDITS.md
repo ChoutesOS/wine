@@ -17,4 +17,14 @@ Modified by ChoutesOS on 25 December 2026:
 - build.sh builds with makepkg; tools/our-profiles.sh decides which Windows profiles are installed.
 - Tests read packaging/PKGBUILD.
 
+Modified by ChoutesOS on 30 December 2026:
+
+- DXVK-Sarek tier for older graphics cards (choutes-wine-gpu, choutes-wine-d3d, packaging/PKGBUILD).
+- Compiler flags and thread priority limits.
+
+## Third-party work used
+
+- DXVK-Sarek (https://github.com/pythonlover02/DXVK-Sarek), zlib license, copyright Philip Rebohle, Joshua Ashton and the DXVK-Sarek contributors. Shipped unchanged; its license is installed as share/wine/choutes/licenses/dxvk-sarek.
+- The compiler flags follow those Valve's Proton builds with.
+
 ChoutesOS's changes are released under the same license as the original work.

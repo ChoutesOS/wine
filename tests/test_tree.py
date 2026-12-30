@@ -176,10 +176,10 @@ class ThirdParty(unittest.TestCase):
         rows = [l.split() for l in (ROOT / "third-party" / "sources.txt").read_text().splitlines()
                 if l.strip() and not l.startswith("#")]
         self.assertEqual(sorted(r[0] for r in rows),
-                         ["dxvk-src", "gecko32", "gecko64", "mono", "nvapi", "vkd3d"])
+                         ["dxvk-src", "gecko32", "gecko64", "mono", "nvapi", "sarek-src", "vkd3d"])
         for kind, version, digest, url in rows:
             self.assertTrue(url.startswith("https://"), kind)
-            if kind == "dxvk-src":
+            if kind.endswith("-src"):
                 # a git checkout, pinned by the commit of its tag
                 self.assertRegex(digest, r"^[0-9a-f]{40}$", kind)
                 self.assertTrue(url.endswith(".git"), kind)

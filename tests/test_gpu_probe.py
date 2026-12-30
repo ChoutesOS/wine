@@ -1,10 +1,10 @@
-"""choutes-wine-gpu: Direct3D on Vulkan only where DXVK can start.
+"""choutes-wine-gpu: Direct3D on DXVK where it can start, then DXVK-Sarek.
 
 A Dell Latitude E5450 (Intel HD Graphics 5500, Mesa 26.0.8) reports
 Vulkan 1.3 but has no descriptor indexing: DXVK 3.1.1 found no adapter
 and the game did not start (Discord, 2026-12-10). The probe asks every
 feature and extension DXVK 3.1 and VKD3D-Proton 3.1 refuse to start
-without, through a made-up Vulkan loader (tests/samples/fake-vulkan) that
+without, and what DXVK-Sarek 1.15 needs (Vulkan 1.1 and a swapchain), through a made-up Vulkan loader (tests/samples/fake-vulkan) that
 plays the GPUs in tests/samples/gpus.
 """
 import os
@@ -19,9 +19,10 @@ HERE = pathlib.Path(__file__).resolve().parent
 TOOL = HERE.parent / "tools" / "choutes-wine-gpu.c"
 FAKE = HERE / "samples" / "fake-vulkan" / "fake_vulkan.c"
 GPUS = HERE / "samples" / "gpus"
-BUILTIN = "CHOUTES_WINE_OVERRIDES='d3d8,d3d9,d3d10core,d3d11,dxgi,d3d12,d3d12core=b'"
-VULKAN = "CHOUTES_WINE_OVERRIDES=''"
-NVAPI = "CHOUTES_WINE_OVERRIDES='nvapi,nvapi64,nvofapi64=n'\nDXVK_ENABLE_NVAPI=1"
+BUILTIN = "CHOUTES_WINE_OVERRIDES='d3d8,d3d9,d3d10core,d3d11,dxgi,d3d12,d3d12core=b'\nCHOUTES_WINE_D3D=opengl"
+SAREK = "CHOUTES_WINE_OVERRIDES='d3d12,d3d12core=b'\nCHOUTES_WINE_D3D=sarek"
+VULKAN = "CHOUTES_WINE_OVERRIDES=''\nCHOUTES_WINE_D3D=dxvk"
+NVAPI = "CHOUTES_WINE_OVERRIDES='nvapi,nvapi64,nvofapi64=n'\nDXVK_ENABLE_NVAPI=1\nCHOUTES_WINE_D3D=dxvk"
 
 
 @unittest.skipUnless(shutil.which("cc") and pathlib.Path("/usr/include/vulkan/vulkan.h").exists(),
@@ -75,22 +76,22 @@ class GpuProbeTest(unittest.TestCase):
 
     # ---- the machines ------------------------------------------------
 
-    def test_hd5500_draws_with_opengl(self):
+    def test_hd5500_runs_on_dxvk_sarek(self):
         done = self.run_tool("intel-hd5500.txt", "--env")
         self.assertEqual(done.returncode, 1)
-        self.assertEqual(done.stdout.strip(), BUILTIN)
+        self.assertEqual(done.stdout.strip(), SAREK)
         report = self.run_tool("intel-hd5500.txt").stdout
-        self.assertIn("Intel(R) HD Graphics 5500 (BDW GT2): integrated, Vulkan 1.3; DXVK: no, needs descriptorIndexing",
-                      report)
-        self.assertIn("Direct3D: builtin (OpenGL)", report)
+        self.assertIn("Intel(R) HD Graphics 5500 (BDW GT2): integrated, Vulkan 1.3; DXVK: no, needs descriptorIndexing; "
+                      "DXVK-Sarek: yes;", report)
+        self.assertIn("Direct3D: DXVK-Sarek (Vulkan) on Intel(R) HD Graphics 5500 (BDW GT2); no Direct3D 12", report)
 
     def test_the_log_says_it_once_in_plain_words(self):
         for _ in range(3):
             self.run_tool("intel-hd5500.txt", "--env")
         lines = self.journal()
         self.assertEqual(len(lines), 1, lines)
-        self.assertIn("Choutes WinLayer: Intel(R) HD Graphics 5500 (BDW GT2) cannot run Direct3D on Vulkan", lines[0])
-        self.assertIn("(it lacks descriptorIndexing), so Windows games draw with OpenGL", lines[0])
+        self.assertIn("Choutes WinLayer: Intel(R) HD Graphics 5500 (BDW GT2) cannot run the newest DXVK", lines[0])
+        self.assertIn("(it lacks descriptorIndexing), so Direct3D 8 to 11 run on DXVK-Sarek", lines[0])
         self.assertNotIn("Wine", lines[0].replace("WinLayer", ""))
 
     def test_modern_amd_and_nvidia_stay_on_vulkan(self):
@@ -141,13 +142,25 @@ class GpuProbeTest(unittest.TestCase):
                             ("noext=VK_KHR_load_store_op_none", "VK_KHR_load_store_op_none"),
                             ("noext=VK_KHR_maintenance5", "maintenance5"),
                             ("push=128", "256 bytes of push constants"),
-                            ("graphics=0", "a graphics queue"),
                             ("api=1.2", "Vulkan 1.3")):
             with self.subTest(line):
                 shutil.rmtree(self.home / ".cache", ignore_errors=True)
                 gpu = self.spec(line)
+                self.assertEqual(self.overrides(gpu), SAREK)
+                self.assertIn("DXVK: no, needs " + needs + "; DXVK-Sarek: yes;", self.run_tool(gpu).stdout)
+
+    def test_each_dxvk_sarek_requirement_counts(self):
+        for line, needs in (("api=1.0", "Vulkan 1.1"),
+                            ("graphics=0", "a graphics queue"),
+                            ("noext=VK_KHR_swapchain", "VK_KHR_swapchain")):
+            with self.subTest(line):
+                shutil.rmtree(self.home / ".cache", ignore_errors=True)
+                gpu = self.spec(line)
                 self.assertEqual(self.overrides(gpu), BUILTIN)
-                self.assertIn("DXVK: no, needs " + needs + ";", self.run_tool(gpu).stdout)
+                self.assertIn("DXVK-Sarek: no, needs " + needs + ";", self.run_tool(gpu).stdout)
+        self.assertIn("(it lacks VK_KHR_swapchain), so Windows games draw with OpenGL", self.journal()[-1])
+        shutil.rmtree(self.home / ".cache")
+        self.assertEqual(self.overrides(self.spec("api=1.1")), SAREK)
 
     def test_dxvk_device_filter_is_followed(self):
         self.assertEqual(self.overrides("amd-rx6600.txt", DXVK_FILTER_DEVICE_NAME="GeForce"), BUILTIN)
@@ -187,13 +200,18 @@ class GpuProbeTest(unittest.TestCase):
         self.assertIn("as set in the program's settings", self.journal()[-1])
         self.assertEqual(self.overrides("amd-rx6600.txt", "--space", str(space), CHOUTES_WINDOWS_DIRECT3D="vulkan"),
                          VULKAN)
+        self.assertEqual(self.overrides("amd-rx6600.txt", "--space", str(space), CHOUTES_WINDOWS_DIRECT3D="sarek"),
+                         SAREK)
         # auto, or a word it does not know, leaves the probe's answer
         (space / ".choutes-windows.conf").write_text("direct3d=auto\n")
         (conf / "windows.conf").write_text("direct3d=metal\n")
-        self.assertEqual(self.overrides("intel-hd5500.txt", "--space", str(space)), BUILTIN)
+        self.assertEqual(self.overrides("intel-hd5500.txt", "--space", str(space)), SAREK)
 
-    def test_proton_gets_wined3d_where_dxvk_cannot_run(self):
+    def test_proton_gets_sarek_or_wined3d_where_dxvk_cannot_run(self):
         done = self.run_tool("intel-hd5500.txt", "--proton")
+        self.assertEqual((done.returncode, done.stdout.strip()), (1, "PROTON_DXVK_SAREK=1"))
+        shutil.rmtree(self.home / ".cache")
+        done = self.run_tool(self.spec("api=1.0"), "--proton")
         self.assertEqual((done.returncode, done.stdout.strip()), (1, "PROTON_USE_WINED3D=1"))
         shutil.rmtree(self.home / ".cache")    # another computer
         self.assertEqual(self.run_tool("amd-rx6600.txt", "--proton").stdout.strip(), "")
@@ -203,10 +221,12 @@ class GpuProbeTest(unittest.TestCase):
     # ---- the kept answer ---------------------------------------------
 
     def test_the_answer_is_kept_until_the_driver_or_the_gpu_changes(self):
-        self.assertEqual(self.overrides("intel-hd5500.txt"), BUILTIN)
+        self.assertEqual(self.overrides("intel-hd5500.txt"), SAREK)
         self.assertTrue((self.home / ".cache/choutes/winlayer-gpu").is_file())
+        # Choutes Proton reads the first number: DXVK's answer
+        self.assertEqual((self.home / ".cache/choutes/winlayer-gpu").read_text().splitlines()[1], "0 0 0 1")
         # kept: the same machine is not asked again, whatever the fake says
-        self.assertEqual(self.overrides("amd-rx6600.txt"), BUILTIN)
+        self.assertEqual(self.overrides("amd-rx6600.txt"), SAREK)
         # a Mesa update replaces the driver library
         later = time.time() + 60
         os.utime(self.driver, (later, later))
@@ -217,7 +237,7 @@ class GpuProbeTest(unittest.TestCase):
         card.mkdir(parents=True)
         (card / "vendor").write_text("0x1002\n")
         (card / "device").write_text("0x73ff\n")
-        self.assertEqual(self.overrides("intel-hd5500.txt"), BUILTIN)
+        self.assertEqual(self.overrides("intel-hd5500.txt"), SAREK)
         # NVIDIA's driver updated
         nv = self.root / "proc/driver/nvidia"
         nv.mkdir(parents=True)
@@ -229,7 +249,7 @@ class GpuProbeTest(unittest.TestCase):
         boot = pathlib.Path("/proc/sys/kernel/random/boot_id").read_text().strip()
         for name in ("choutes-wine-gpu", "choutes-wine-gpu.2"):
             (runtime / name).write_text(f"{boot} 1 0\n")
-        self.assertEqual(self.overrides("intel-hd5500.txt", XDG_RUNTIME_DIR=str(runtime)), BUILTIN)
+        self.assertEqual(self.overrides("intel-hd5500.txt", XDG_RUNTIME_DIR=str(runtime)), SAREK)
 
 
 if __name__ == "__main__":

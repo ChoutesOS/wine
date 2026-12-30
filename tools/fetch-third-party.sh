@@ -3,15 +3,16 @@
 # for them, so nothing is downloaded when a program starts:
 #
 #   DXVK          Direct3D 8 to 11 on Vulkan    built from source by packaging/PKGBUILD
+#   DXVK-Sarek    the same, older Vulkan GPUs   built from source by packaging/PKGBUILD
 #   VKD3D-Proton  Direct3D 12 on Vulkan         share/wine/choutes/<arch>-windows
 #   DXVK-NVAPI    NVAPI for NVIDIA cards        share/wine/choutes/<arch>-windows
 #   Wine Mono     .NET programs                 share/wine/mono
 #   Wine Gecko    web pages inside programs     share/wine/gecko
 #
 # third-party/sources.txt lists each file with the SHA-256 it must have.
-# Nothing is used unless it matches. DXVK is a git checkout of the release
-# tag (with its submodules) in third-party/cache/dxvk-<version>; the
-# commit decides, as the SHA-256 does for the archives.
+# Nothing is used unless it matches. DXVK and DXVK-Sarek are git checkouts
+# of the release tag (with submodules) in third-party/cache/<name>-<version>
+# (dxvk, sarek); the commit decides, as the SHA-256 does for the archives.
 #
 #   fetch-third-party.sh                 download what is missing
 #   fetch-third-party.sh --check         check the cache, offline
@@ -52,16 +53,16 @@ fetch() {
     mkdir -p "$cache"
     entries | while read -r kind version sum url; do
         file=${url##*/}
-        if [ "$kind" = dxvk-src ]; then
-            dir=$cache/dxvk-$version
+        case $kind in *-src)
+            dir=$cache/${kind%-src}-$version
             check_git "$dir" "$sum" && continue
-            echo "getting dxvk $version"
+            echo "getting ${kind%-src} $version"
             rm -rf "$dir"
             git clone -q --depth 1 --branch "v$version" --recurse-submodules --shallow-submodules \
                 "$url" "$dir" || die "could not clone $url"
-            check_git "$dir" "$sum" || die "dxvk v$version is not commit $sum"
-            continue
-        fi
+            check_git "$dir" "$sum" || die "${kind%-src} v$version is not commit $sum"
+            continue ;;
+        esac
         check_one "$file" "$sum" && continue
         echo "getting $file"
         curl -fsSL --retry 3 -o "$cache/$file.part" "$url" || die "could not download $url"
@@ -75,9 +76,9 @@ fetch() {
 
 check() {
     entries | while read -r kind version sum url; do
-        if [ "$kind" = dxvk-src ]; then
-            check_git "$cache/dxvk-$version" "$sum" ||
-                die "dxvk-$version is missing or changed, run fetch-third-party.sh"
+        if [ "${kind%-src}" != "$kind" ]; then
+            check_git "$cache/${kind%-src}-$version" "$sum" ||
+                die "${kind%-src}-$version is missing or changed, run fetch-third-party.sh"
         else
             check_one "${url##*/}" "$sum" || die "${url##*/} is missing or changed, run fetch-third-party.sh"
         fi
@@ -101,7 +102,7 @@ unpack() {
                 tar -C "$data/mono" -xJf "$file" ;;
             gecko32|gecko64)
                 tar -C "$data/gecko" -xJf "$file" ;;
-            dxvk-src)
+            dxvk-src|sarek-src)
                 ;;  # built and installed by packaging/PKGBUILD
             vkd3d)
                 tar -C "$tmp" --zstd -xf "$file"

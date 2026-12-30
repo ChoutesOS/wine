@@ -47,6 +47,7 @@ makedepends=(
   'linux-api-headers>=6.14'
 )
 options=('!lto' '!debug' 'staticlibs')
+backup=('etc/security/limits.d/10-choutes-thread-priority.conf')
 
 _prefix=/opt/choutes-wine
 _tree() { realpath "${startdir}/.."; }
@@ -59,7 +60,17 @@ build() {
   cd "${srcdir}/work/${pkgname}-${pkgver}"
   sh tools/fetch-third-party.sh --check
   unset CPPFLAGS
-  export CFLAGS="-O2 -pipe" CXXFLAGS="-O2 -pipe" LDFLAGS=""
+  # Proton's flags: tuned for current processors, but nocona and no AVX
+  # keep it running on every 64-bit x86 processor
+  local opt="-O2 -pipe -march=nocona -mtune=core-avx2 -mfpmath=sse"
+  opt+=" -mno-avx -mno-avx2 -mno-avx512f -fvect-cost-model=cheap -fipa-pta"
+  opt+=" -fwrapv -fno-strict-aliasing -fno-omit-frame-pointer"
+  export CFLAGS="${opt}" CXXFLAGS="${opt}"
+  export LDFLAGS="-Wl,-O1,--sort-common,--as-needed"
+  # the Windows side: same tuning, and 4 KiB file alignment, which some
+  # anti-cheat and copy protection read the DLLs with
+  export CROSSCFLAGS="${opt}" CROSSCXXFLAGS="${opt}"
+  export CROSSLDFLAGS="-Wl,-O1,--file-alignment,4096"
   mkdir -p build
   (cd build && ../configure --prefix="${_prefix}" --enable-archs=i386,x86_64 \
     --disable-tests --with-mingw --with-pulse --with-alsa --with-vulkan \
@@ -71,14 +82,19 @@ build() {
   make -C build
   ${CC:-cc} -O2 -Wall -o build/choutes-wine-gpu tools/choutes-wine-gpu.c -ldl
   make -C capture
-  # DXVK: the flags makepkg exports are for the Linux compiler, not mingw's
-  local a
-  for a in 64 32; do
-    rm -rf "build/dxvk${a}"
-    env -u CFLAGS -u CXXFLAGS -u LDFLAGS \
-      meson setup --cross-file "third-party/dxvk/build-win${a}.txt" \
-      --buildtype release --prefix=/ --strip "build/dxvk${a}" third-party/dxvk
-    ninja -C "build/dxvk${a}"
+  # DXVK and DXVK-Sarek: the flags makepkg exports are for the Linux
+  # compiler, not mingw's. Sarek's ddraw is not shipped (Wine's own stays).
+  local a d opt
+  for d in dxvk sarek; do
+    opt=()
+    [ "${d}" = sarek ] && opt=(-Denable_ddraw=false)
+    for a in 64 32; do
+      rm -rf "build/${d}${a}"
+      env -u CFLAGS -u CXXFLAGS -u LDFLAGS \
+        meson setup --cross-file "third-party/${d}/build-win${a}.txt" "${opt[@]}" \
+        --buildtype release --prefix=/ --strip "build/${d}${a}" "third-party/${d}"
+      ninja -C "build/${d}${a}"
+    done
   done
   # configure leaves ntsync out without a word when linux/ntsync.h is
   # missing; every program would then wait the slow way. Here and not in
@@ -102,7 +118,11 @@ package() {
   for d in d3d8/d3d8 d3d9/d3d9 d3d10/d3d10core d3d11/d3d11 dxgi/dxgi; do
     install -Dm644 "build/dxvk64/src/${d}.dll" "${p}/share/wine/choutes/x86_64-windows/${d#*/}.dll"
     install -Dm644 "build/dxvk32/src/${d}.dll" "${p}/share/wine/choutes/i386-windows/${d#*/}.dll"
+    # older graphics cards: choutes-wine-d3d swaps these into the space
+    install -Dm644 "build/sarek64/src/${d}.dll" "${p}/share/wine/choutes-sarek/x86_64-windows/${d#*/}.dll"
+    install -Dm644 "build/sarek32/src/${d}.dll" "${p}/share/wine/choutes-sarek/i386-windows/${d#*/}.dll"
   done
+  install -Dm644 third-party/sarek/LICENSE "${p}/share/wine/choutes/licenses/dxvk-sarek"
   sh tools/fetch-third-party.sh --unpack "${p}"
 
   # Wine's unix side loads libchoutes-capture by soname
@@ -114,10 +134,15 @@ package() {
   install -Dm644 capture/tools/choutes-window-share.desktop \
     "${stage}/usr/share/applications/choutes-window-share.desktop"
   install -m755 build/choutes-wine-gpu "${p}/bin/"
+  # what a launcher runs before a program: the Direct3D DLLs for this card
+  install -m755 release/windows/choutes-wine-d3d "${p}/bin/"
   # the file dialog comdlg32 hands Open and Save to
   install -m755 release/windows/choutes-file-dialog "${p}/bin/"
   install -Dm644 release/pipewire/50-choutes-rates.conf \
     "${stage}/usr/share/pipewire/pipewire.conf.d/50-choutes-rates.conf"
+  # the range Wine's server may move thread priorities in (read at sign-in)
+  install -Dm644 release/limits/10-choutes-thread-priority.conf \
+    "${stage}/etc/security/limits.d/10-choutes-thread-priority.conf"
   rm -rf "${p}/share/man" "${p}/include"
 
   # What ChoutesOS knows about each Windows game, and the reader the

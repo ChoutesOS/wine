@@ -4,7 +4,8 @@
  *
  *   choutes-wine-gpu                    each Vulkan device, then the choice
  *   choutes-wine-gpu --env [--space D]  shell assignments for the launcher
- *   choutes-wine-gpu --proton           PROTON_USE_WINED3D=1, or nothing
+ *   choutes-wine-gpu --proton           PROTON_USE_WINED3D=1, PROTON_DXVK_SAREK=1,
+ *                                       or nothing
  *
  * DXVK 3.1 and VKD3D-Proton 3.1 need Vulkan 1.3 and a list of features
  * and extensions; a device that lacks one is skipped, and with no device
@@ -13,8 +14,13 @@
  * checkDeviceCompatibility; VKD3D-Proton: device.c). An Intel HD Graphics
  * 5500 (Broadwell) has Vulkan 1.3 but no descriptor indexing.
  *
- * When DXVK cannot run, Direct3D 8 to 12 go back to the builtin DLLs,
- * which draw with OpenGL. When DXVK can run but VKD3D-Proton cannot,
+ * When DXVK cannot run, Direct3D 8 to 11 run on DXVK-Sarek where it can:
+ * DXVK's older line for Vulkan 1.1 and 1.2 GPUs, which turns off what the
+ * GPU lacks instead of refusing it (its device filter and adapter.cpp
+ * want only a GPU, Vulkan 1.1, a graphics queue and VK_KHR_swapchain).
+ * The launcher puts its DLLs in the prefix (choutes-wine-d3d). Where
+ * neither runs, Direct3D 8 to 12 go back to the builtin DLLs, which draw
+ * with OpenGL. When DXVK can run but VKD3D-Proton cannot,
  * Direct3D 12 has nowhere to go (DXVK's dxgi only works with DXVK and
  * VKD3D-Proton): Direct3D 8 to 11 stay on Vulkan and the log says so.
  * On NVIDIA's own driver, NVAPI is turned on so DLSS and Reflex work.
@@ -22,14 +28,15 @@
  * The choice can be forced, first match wins: CHOUTES_WINDOWS_DIRECT3D, then
  * direct3d= in the space's .choutes-windows.conf (--space), in
  * ~/.config/choutes/windows.conf, in /etc/choutes/windows.conf. Values: auto,
- * vulkan, opengl.
+ * vulkan, sarek, opengl.
  *
  * The answer is kept in ~/.cache/choutes/winlayer-gpu with a fingerprint of
  * the GPUs, their kernel drivers, the Vulkan drivers' files and the
  * kernel; it is asked again when one of them changes. Each new choice is
  * written once to the journal (journalctl -t choutes-winlayer).
  *
- * Exit status: 0 when Direct3D uses Vulkan, 1 when it does not.
+ * Exit status: 0 when Direct3D uses DXVK, 1 when it does not (DXVK-Sarek
+ * or OpenGL; the output says which).
  *
  * SPDX-License-Identifier: LGPL-2.1-or-later
  */
@@ -49,7 +56,7 @@
 #include <syslog.h>
 #include <unistd.h>
 
-#define CACHE_VERSION "choutes-winlayer-gpu 3"
+#define CACHE_VERSION "choutes-winlayer-gpu 4"
 #define VENDOR_NVIDIA 0x10de
 #define MAX_DEVICES 16
 #define MAX_EXTENSIONS 1024
@@ -57,18 +64,22 @@
 #define SAID_KEEP 32
 
 static const char builtin_d3d[] = "d3d8,d3d9,d3d10core,d3d11,dxgi,d3d12,d3d12core=b";
+/* Sarek has no Direct3D 12: Wine's own d3d12 does not work with its dxgi */
+static const char sarek_d3d[] = "d3d12,d3d12core=b";
 static const char nvapi_on[] = "nvapi,nvapi64,nvofapi64=n";
 
-enum choice { CHOICE_AUTO, CHOICE_VULKAN, CHOICE_OPENGL };
+enum choice { CHOICE_AUTO, CHOICE_VULKAN, CHOICE_SAREK, CHOICE_OPENGL };
 
 struct verdict
 {
     int dxvk;            /* a device DXVK can use */
     int vkd3d;           /* a device VKD3D-Proton can use */
     int nvidia;          /* the device DXVK uses runs NVIDIA's own driver */
+    int sarek;           /* a device DXVK-Sarek can use */
     char gpu[VK_MAX_PHYSICAL_DEVICE_NAME_SIZE];   /* the one used, or the best seen */
     char no_dxvk[64];    /* what it lacks for DXVK, "" when nothing */
     char no_vkd3d[64];
+    char no_sarek[64];
 };
 
 /* ---- system paths (a root prefix for the tests) ------------------- */
@@ -101,7 +112,7 @@ struct caps
     VkPhysicalDeviceProperties2 p;
     VkPhysicalDeviceVulkan13Properties p13;
     VkPhysicalDeviceTransformFeedbackPropertiesEXT xfb;
-    int has_clip, has_rob2, has_m5, has_m6, has_div, has_xfb, has_lson, has_push;
+    int has_clip, has_rob2, has_m5, has_m6, has_div, has_xfb, has_lson, has_push, has_swapchain;
     int graphics_queue;
 };
 
@@ -131,6 +142,7 @@ static void read_extensions(const struct vk *vk, VkPhysicalDevice dev, struct ca
         else if (!strcmp(e, VK_EXT_TRANSFORM_FEEDBACK_EXTENSION_NAME)) c->has_xfb = 1;
         else if (!strcmp(e, VK_KHR_LOAD_STORE_OP_NONE_EXTENSION_NAME)) c->has_lson = 1;
         else if (!strcmp(e, VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME)) c->has_push = 1;
+        else if (!strcmp(e, VK_KHR_SWAPCHAIN_EXTENSION_NAME)) c->has_swapchain = 1;
     }
 }
 
@@ -186,6 +198,7 @@ static const char *base_missing(const struct caps *c)
     NEED(c->props.apiVersion >= VK_API_VERSION_1_3, "Vulkan 1.3");
     NEED(c->f.sType, "vkGetPhysicalDeviceFeatures2");
     NEED(c->graphics_queue, "a graphics queue");
+    NEED(c->has_swapchain, "VK_KHR_swapchain");
     return "";
 }
 
@@ -290,6 +303,18 @@ static const char *vkd3d_missing(const struct caps *c)
     return "";
 }
 
+/* DXVK-Sarek 1.15: testAdapter() in dxvk_device_filter.cpp, the one
+ * required device extension, and a queue to draw on; every feature it
+ * asks for is turned off when missing */
+static const char *sarek_missing(const struct caps *c)
+{
+    NEED(c->props.deviceType != VK_PHYSICAL_DEVICE_TYPE_CPU, "a GPU (software renderer)");
+    NEED(c->props.apiVersion >= VK_API_VERSION_1_1, "Vulkan 1.1");
+    NEED(c->graphics_queue, "a graphics queue");
+    NEED(c->has_swapchain, "VK_KHR_swapchain");
+    return "";
+}
+
 #undef NEED
 
 /* ---- asking Vulkan ------------------------------------------------ */
@@ -336,29 +361,32 @@ static int nvidia_driver(void)
  * would use, or, when it can use none, the best GPU there is */
 static void judge(const struct caps *c, struct verdict *v, int *best, FILE *report)
 {
-    const char *nd = dxvk_missing(c), *nv = vkd3d_missing(c);
+    const char *nd = dxvk_missing(c), *nv = vkd3d_missing(c), *ns = sarek_missing(c);
     const char *name = c->props.deviceName;
     int ok, r;
 
     if (!*nd && name_filtered("DXVK_FILTER_DEVICE_NAME", name)) nd = "DXVK_FILTER_DEVICE_NAME";
+    if (!*ns && name_filtered("DXVK_FILTER_DEVICE_NAME", name)) ns = "DXVK_FILTER_DEVICE_NAME";
     if (!*nv && name_filtered("VKD3D_FILTER_DEVICE_NAME", name)) nv = "VKD3D_FILTER_DEVICE_NAME";
     ok = !*nd;
-    r = rank(c->props.deviceType) + (ok ? 0 : 10);
+    r = rank(c->props.deviceType) + (ok ? 0 : *ns ? 20 : 10);
     if (report)
-        fprintf(report, "%s: %s, Vulkan %u.%u; DXVK: %s%s; VKD3D-Proton: %s%s\n", name,
+        fprintf(report, "%s: %s, Vulkan %u.%u; DXVK: %s%s; DXVK-Sarek: %s%s; VKD3D-Proton: %s%s\n", name,
                 type_name(c->props.deviceType), VK_API_VERSION_MAJOR(c->props.apiVersion),
                 VK_API_VERSION_MINOR(c->props.apiVersion),
-                ok ? "yes" : "no, needs ", nd, *nv ? "no, needs " : "yes", nv);
+                ok ? "yes" : "no, needs ", nd, *ns ? "no, needs " : "yes", ns, *nv ? "no, needs " : "yes", nv);
     if (r < *best)
     {
         *best = r;
         copy(v->gpu, sizeof(v->gpu), name);
         copy(v->no_dxvk, sizeof(v->no_dxvk), nd);
         copy(v->no_vkd3d, sizeof(v->no_vkd3d), nv);
+        copy(v->no_sarek, sizeof(v->no_sarek), ns);
         v->nvidia = ok && c->props.vendorID == VENDOR_NVIDIA && nvidia_driver();
     }
     if (ok) v->dxvk = 1;
     if (ok && !*nv) v->vkd3d = 1;
+    if (!*ns) v->sarek = 1;
 }
 
 static struct verdict probe(FILE *report)
@@ -381,6 +409,7 @@ static struct verdict probe(FILE *report)
     memset(&v, 0, sizeof(v));
     copy(v.no_dxvk, sizeof(v.no_dxvk), "Vulkan");
     copy(v.no_vkd3d, sizeof(v.no_vkd3d), "Vulkan");
+    copy(v.no_sarek, sizeof(v.no_sarek), "Vulkan");
     if (!(lib = dlopen("libvulkan.so.1", RTLD_NOW | RTLD_LOCAL)))
     {
         if (report) fprintf(report, "no Vulkan loader\n");
@@ -601,13 +630,15 @@ static int cached(struct verdict *v, uint64_t fp)
     snprintf(want, sizeof(want), "%s %016llx\n", CACHE_VERSION, (unsigned long long)fp);
     memset(v, 0, sizeof(*v));
     if (fgets(line, sizeof(line), f) && !strcmp(line, want) &&
-        fgets(line, sizeof(line), f) && sscanf(line, "%d %d %d", &v->dxvk, &v->vkd3d, &v->nvidia) == 3 &&
+        fgets(line, sizeof(line), f) &&
+        sscanf(line, "%d %d %d %d", &v->dxvk, &v->vkd3d, &v->nvidia, &v->sarek) == 4 &&
         fgets(v->gpu, sizeof(v->gpu), f) && fgets(v->no_dxvk, sizeof(v->no_dxvk), f) &&
-        fgets(v->no_vkd3d, sizeof(v->no_vkd3d), f))
+        fgets(v->no_vkd3d, sizeof(v->no_vkd3d), f) && fgets(v->no_sarek, sizeof(v->no_sarek), f))
     {
         chomp(v->gpu);
         chomp(v->no_dxvk);
         chomp(v->no_vkd3d);
+        chomp(v->no_sarek);
         ok = 1;
     }
     fclose(f);
@@ -631,8 +662,10 @@ static void remember(const struct verdict *v, uint64_t fp)
     char path[4096], text[1024];
 
     if (!cache_file(path, sizeof(path), "winlayer-gpu", 1)) return;
-    snprintf(text, sizeof(text), "%s %016llx\n%d %d %d\n%s\n%s\n%s\n", CACHE_VERSION,
-             (unsigned long long)fp, v->dxvk, v->vkd3d, v->nvidia, v->gpu, v->no_dxvk, v->no_vkd3d);
+    /* the first number stays DXVK's: Choutes Proton reads it */
+    snprintf(text, sizeof(text), "%s %016llx\n%d %d %d %d\n%s\n%s\n%s\n%s\n", CACHE_VERSION,
+             (unsigned long long)fp, v->dxvk, v->vkd3d, v->nvidia, v->sarek, v->gpu, v->no_dxvk,
+             v->no_vkd3d, v->no_sarek);
     write_atomic(path, text);
 }
 
@@ -641,6 +674,7 @@ static void remember(const struct verdict *v, uint64_t fp)
 static enum choice word_choice(const char *s)
 {
     if (s && !strcmp(s, "vulkan")) return CHOICE_VULKAN;
+    if (s && !strcmp(s, "sarek")) return CHOICE_SAREK;
     if (s && !strcmp(s, "opengl")) return CHOICE_OPENGL;
     return CHOICE_AUTO;
 }
@@ -745,6 +779,17 @@ static void say_once(const char *fmt, ...)
     closelog();
 }
 
+enum tier { TIER_DXVK, TIER_SAREK, TIER_OPENGL };
+
+/* the person's choice first; on auto, the newest DXVK that can run */
+static enum tier tier_of(const struct verdict *v, enum choice c)
+{
+    if (c == CHOICE_VULKAN) return TIER_DXVK;
+    if (c == CHOICE_SAREK) return TIER_SAREK;
+    if (c == CHOICE_OPENGL) return TIER_OPENGL;
+    return v->dxvk ? TIER_DXVK : v->sarek ? TIER_SAREK : TIER_OPENGL;
+}
+
 static void explain(const struct verdict *v, enum choice c, const char *where)
 {
     const char *gpu = v->gpu[0] ? v->gpu : "this computer";
@@ -754,11 +799,18 @@ static void explain(const struct verdict *v, enum choice c, const char *where)
     else if (c == CHOICE_VULKAN)
         say_once("Choutes WinLayer: Direct3D runs on Vulkan, as set in %s.%s", where,
                  v->dxvk ? "" : " This graphics card may not run it, so games may not start.");
+    else if (c == CHOICE_SAREK)
+        say_once("Choutes WinLayer: Direct3D 8 to 11 run on DXVK-Sarek, as set in %s.%s", where,
+                 v->sarek ? "" : " This graphics card may not run it, so games may not start.");
+    else if (!v->dxvk && v->sarek)
+        say_once("Choutes WinLayer: %s cannot run the newest DXVK (it lacks %s), so Direct3D 8 to 11 run "
+                 "on DXVK-Sarek, made for older graphics cards. DirectX 12 games cannot run on it.",
+                 gpu, v->no_dxvk);
     else if (!v->dxvk && (!strcmp(v->no_dxvk, "Vulkan") || !strncmp(v->no_dxvk, "a GPU", 5)))
         say_once("Choutes WinLayer: no graphics card with Vulkan was found, so Windows games draw with OpenGL.");
     else if (!v->dxvk)
         say_once("Choutes WinLayer: %s cannot run Direct3D on Vulkan (it lacks %s), so Windows games "
-                 "draw with OpenGL instead. Nothing needs fixing.", gpu, v->no_dxvk);
+                 "draw with OpenGL instead. Nothing needs fixing.", gpu, v->no_sarek);
     else if (!v->vkd3d)
         say_once("Choutes WinLayer: %s runs Direct3D 8 to 11 on Vulkan. DirectX 12 games cannot run on it "
                  "(it lacks %s).", gpu, v->no_vkd3d);
@@ -781,25 +833,24 @@ static struct verdict current(void)
     return v;
 }
 
-static int use_vulkan(const struct verdict *v, enum choice c)
-{
-    return c == CHOICE_VULKAN || (c == CHOICE_AUTO && v->dxvk);
-}
-
 static int print_env(const char *space)
 {
     struct verdict v = current();
     const char *where;
     enum choice c = person_choice(space, &where);
 
+    enum tier t = tier_of(&v, c);
+
     explain(&v, c, where);
-    if (!use_vulkan(&v, c))
-        printf("CHOUTES_WINE_OVERRIDES='%s'\n", builtin_d3d);
+    if (t == TIER_OPENGL)
+        printf("CHOUTES_WINE_OVERRIDES='%s'\nCHOUTES_WINE_D3D=opengl\n", builtin_d3d);
+    else if (t == TIER_SAREK)
+        printf("CHOUTES_WINE_OVERRIDES='%s'\nCHOUTES_WINE_D3D=sarek\n", sarek_d3d);
     else if (v.nvidia)
-        printf("CHOUTES_WINE_OVERRIDES='%s'\nDXVK_ENABLE_NVAPI=1\n", nvapi_on);
+        printf("CHOUTES_WINE_OVERRIDES='%s'\nDXVK_ENABLE_NVAPI=1\nCHOUTES_WINE_D3D=dxvk\n", nvapi_on);
     else
-        printf("CHOUTES_WINE_OVERRIDES=''\n");
-    return use_vulkan(&v, c) ? 0 : 1;
+        printf("CHOUTES_WINE_OVERRIDES=''\nCHOUTES_WINE_D3D=dxvk\n");
+    return t == TIER_DXVK ? 0 : 1;
 }
 
 static int print_proton(void)
@@ -808,9 +859,12 @@ static int print_proton(void)
     const char *where;
     enum choice c = person_choice(NULL, &where);
 
+    enum tier t = tier_of(&v, c);
+
     explain(&v, c, where);
-    if (!use_vulkan(&v, c)) printf("PROTON_USE_WINED3D=1\n");
-    return use_vulkan(&v, c) ? 0 : 1;
+    if (t == TIER_OPENGL) printf("PROTON_USE_WINED3D=1\n");
+    else if (t == TIER_SAREK) printf("PROTON_DXVK_SAREK=1\n");
+    return t == TIER_DXVK ? 0 : 1;
 }
 
 static int print_report(void)
@@ -819,14 +873,18 @@ static int print_report(void)
     const char *where;
     enum choice c = person_choice(NULL, &where);
 
+    enum tier t = tier_of(&v, c);
+
     remember(&v, fingerprint());
     if (c != CHOICE_AUTO) printf("Set in %s\n", where);
-    if (!use_vulkan(&v, c))
+    if (t == TIER_OPENGL)
         printf("Direct3D: builtin (OpenGL)\n");
+    else if (t == TIER_SAREK)
+        printf("Direct3D: DXVK-Sarek (Vulkan) on %s; no Direct3D 12\n", v.gpu[0] ? v.gpu : "?");
     else
         printf("Direct3D: Vulkan on %s%s%s\n", v.gpu[0] ? v.gpu : "?", v.nvidia ? ", NVAPI on" : "",
                v.vkd3d ? "" : "; no Direct3D 12");
-    return use_vulkan(&v, c) ? 0 : 1;
+    return t == TIER_DXVK ? 0 : 1;
 }
 
 int main(int argc, char **argv)

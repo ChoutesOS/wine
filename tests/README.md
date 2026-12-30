@@ -18,7 +18,9 @@ Run by `build.sh` before it builds anything, and by CI on every push.
 | `test_package.py` | 25 | Store packages (.msix, .appx, bundles): what runs, what is refused, safe unpacking |
 | `test_proton_parity.py` | 4 | WINE_LARGE_ADDRESS_AWARE gives 32-bit programs 4 GB |
 | `test_file_dialog.py` | 30 | Open, Save and folder dialogs go to the desktop's own dialog; when the old one stays |
-| `test_gpu_probe.py` | 13 | choutes-wine-gpu: Direct3D on Vulkan only where DXVK 3.1 can start (every feature and extension it requires), Direct3D 12 only where VKD3D-Proton 3.1 can; the HD 5500, AMD, NVIDIA, hybrid laptops and no Vulkan as made-up GPUs (samples/gpus); the person's choice, Proton, the kept answer and the one log line |
+| `test_gpu_probe.py` | 14 | choutes-wine-gpu: Direct3D on Vulkan only where DXVK 3.1 can start (every feature and extension it requires), DXVK-Sarek where only it can (Vulkan 1.1, a swapchain), Direct3D 12 only where VKD3D-Proton 3.1 can; the HD 5500, AMD, NVIDIA, hybrid laptops and no Vulkan as made-up GPUs (samples/gpus); the person's choice, Proton, the kept answer and the one log line |
+| `test_wine_d3d.py` | 4 | choutes-wine-d3d: Sarek's DLLs into the space and DXVK's back, a hand-placed DLL kept, OpenGL and new spaces untouched |
+| `test_performance.py` | 4 | compiler flags stay on the x86-64 baseline; the thread priority limit is installed |
 | `test_camera.py` | 15 | cameras in Media Foundation (from GStreamer, the formats they give, 32-bit entries), the qcap fixes, the probe |
 
 ## The gaps, named

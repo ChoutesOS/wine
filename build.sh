@@ -101,6 +101,10 @@ prepare_dxvk() {
                 die "$folder/dxvk/${p##*/} does not apply to dxvk $v"
         done
     done
+    # DXVK-Sarek goes in as released
+    v=$(sh "$here/tools/fetch-third-party.sh" --version sarek-src)
+    rm -rf "$tree/third-party/sarek"
+    cp -a "$cache/sarek-$v" "$tree/third-party/sarek"
 }
 
 case ${1:-} in
